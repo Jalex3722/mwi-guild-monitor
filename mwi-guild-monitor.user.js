@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MWI Guild Monitor
 // @namespace    https://github.com/local/mwi-guild-monitor
-// @version      0.17.0
+// @version      0.17.1
 // @description  Guild, trial, shrine, and market analytics with manual profile lookup for Milky Way Idle leaders and officers.
 // @author       Jack
 // @homepageURL  https://github.com/Jalex3722/mwi-guild-monitor
@@ -516,8 +516,9 @@
         return getWeekTrialStatus(history, currentWeekStart - WEEK_MS, memberId);
     }
 
-    const RECENT_TRIAL_WEEKS = 5;
-    const RECENT_TRIAL_MISS_LIMIT = 2;
+    // Look back up to 7 finished weeks (as far as this browser has records) and flag 3+ misses.
+    const RECENT_TRIAL_WEEKS = 7;
+    const RECENT_TRIAL_MISS_LIMIT = 3;
 
     // Trial attendance over the last finished weeks (the current week is still open, so it is not counted).
     function getRecentTrialRecord(history, currentWeekStartAt, memberId, weeks = RECENT_TRIAL_WEEKS) {
@@ -1483,7 +1484,7 @@
     function toCsv(aggregate, skillDetails = {}, trialDetails = {}, auraAssignments = {}, memberTracking = [], guildWeekStartAt = null) {
         const skillHrids = aggregate.skills.map((skill) => skill.skillHrid);
         const trackingById = new Map((Array.isArray(memberTracking) ? memberTracking : []).map((entry) => [String(entry.memberId), entry]));
-        const header = ["Member", "Role", "Guild XP", "Weekly Guild XP", "Desired Special", "Offline Days", "Offline 3+ Days", "Previous Week Trial", "Missed Of Last 5 Trials", "Skilling Trial", "Combat Trial", "Combat Role", "Captured At", ...skillHrids.map((hrid) => getSkillName(hrid, skillDetails))];
+        const header = ["Member", "Role", "Guild XP", "Weekly Guild XP", "Desired Special", "Offline Days", "Offline 3+ Days", "Previous Week Trial", `Missed Of Last ${RECENT_TRIAL_WEEKS} Trials`, "Skilling Trial", "Combat Trial", "Combat Role", "Captured At", ...skillHrids.map((hrid) => getSkillName(hrid, skillDetails))];
         const rows = aggregate.members.map((member) => {
             const profile = member.profile;
             const tracking = trackingById.get(String(member.id));
@@ -1616,7 +1617,7 @@ function startGuildMonitor(Core) {
     "use strict";
 
     const SCRIPT_ID = "mwi-guild-monitor";
-    const SCRIPT_VERSION = "0.17.0";
+    const SCRIPT_VERSION = "0.17.1";
     const STORAGE_KEY = `${SCRIPT_ID}:v1`;
     const MARKET_STORAGE_KEY = `${SCRIPT_ID}:market:v1`;
     const MARKET_REFRESH_MS = 65 * 60_000;
@@ -2468,7 +2469,7 @@ function startGuildMonitor(Core) {
             : state.activeTab === "auras"
             ? `<option value="name">Member name</option><option value="aura">Special ability</option><option value="unsigned">Unsigned first</option>`
             : state.activeTab === "members"
-            ? `<option value="name">Member name</option><option value="total">Highest total</option><option value="offline">Longest offline</option><option value="missed">Missed last week</option><option value="missedRecent">Most missed (last 5)</option>`
+            ? `<option value="name">Member name</option><option value="total">Highest total</option><option value="offline">Longest offline</option><option value="missed">Missed last week</option><option value="missedRecent">Most missed (last ${Core.RECENT_TRIAL_WEEKS})</option>`
             : state.activeTab === "missing"
             ? `<option value="freshness">Needs profile / oldest viewed</option><option value="name">Member name</option>`
             : `<option value="name">Member name</option><option value="total">Highest total</option><option value="freshness">Oldest profile</option>`;

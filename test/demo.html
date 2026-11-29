@@ -106,8 +106,8 @@
                                     3: { memberName: "Curie", signedSkilling: false, signedCombat: false },
                                 },
                             },
-                            // Older weeks: Babbage misses 2 of the last 5 (not back to back), Curie 3.
-                            ...Object.fromEntries([2, 3, 4, 5].map((weeksAgo) => {
+                            // Older weeks: Babbage misses 2 of the last 7 (below the flag), Curie 5 (flagged, not back to back).
+                            ...Object.fromEntries([2, 3, 4, 5, 6, 7].map((weeksAgo) => {
                                 const start = currentWeekStartAt - weeksAgo * 7 * 86_400_000;
                                 return [start, {
                                     weekStartAt: start,
@@ -115,7 +115,7 @@
                                     members: {
                                         1: { memberName: "Ada", signedSkilling: true, signedCombat: false },
                                         2: { memberName: "Babbage", signedSkilling: weeksAgo !== 2 && weeksAgo !== 4, signedCombat: false },
-                                        3: { memberName: "Curie", signedSkilling: weeksAgo === 3, signedCombat: false },
+                                        3: { memberName: "Curie", signedSkilling: weeksAgo === 3 || weeksAgo === 6, signedCombat: false },
                                     },
                                 }];
                             })),

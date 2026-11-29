@@ -47,7 +47,7 @@ It never sends gameplay commands or automatically requests profiles. Its only ad
 
 The script includes `@updateURL` and `@downloadURL` metadata. Tampermonkey will detect a pushed release when its `@version` is newer than the installed version. You can also trigger **Check for userscript updates** from the Tampermonkey dashboard.
 
-The monitor header displays its running version. The current release is `v0.17.0`.
+The monitor header displays its running version. The current release is `v0.17.1`.
 
 ## Collecting member skill data
 
@@ -112,7 +112,7 @@ The script keeps a rolling local ledger of the latest signup state it observed f
 
 ## Trial attendance
 
-The **Members** tab tracks attendance over the last 5 finished trial weeks, not just the previous week. Each member's **Previous weeks** cell shows how many of those 5 weeks they missed, whether or not the misses were back to back. Hover over it to see each week. Members who missed **2 or more of the last 5** get a red chip, and they are listed in a notice at the top of the tab. The **Most missed (last 5)** sort puts them first, and the CSV export has a *Missed Of Last 5 Trials* column.
+The **Members** tab tracks attendance over the last 7 finished trial weeks (as many of them as this browser has records for), not just the previous week. Each member's **Previous weeks** cell shows how many of those 7 weeks they missed, whether or not the misses were back to back. Hover over it to see each week. Only members who missed **3 or more of the last 7** are flagged: they get a red chip and are listed in a notice at the top of the tab. The **Most missed (last 7)** sort puts them first, and the CSV export has a *Missed Of Last 7 Trials* column.
 
 A week counts as missed when the member had no skilling or combat signup and this browser saw the roster during that week's last day. The current week is never counted. Weeks the monitor did not see, or saw only early, count as *unknown*, not missed, so the count builds up over the weeks you have the game open. The record is kept locally for up to 12 weeks.
 
