@@ -29,6 +29,9 @@
                     "/items/apple": { 0: { a: 28, b: 27, p: 27.5 } },
                     "/items/arcane_log": { 0: { a: 310, b: 300, p: 305 } },
                     "/items/amethyst": { 0: { a: 36000, b: 35000, p: 35500 } },
+                    "/items/speed_aura": { 0: { a: 2400000, b: 2200000, p: 2300000 } },
+                    "/items/fireball": { 0: { a: 52000, b: 50000, p: 51000 } },
+                    "/items/poke": { 0: { a: -1, b: 9000, p: 9500 } },
                 },
             }),
         });
@@ -125,6 +128,12 @@
             }));
             send({
                 type: "init_client_data",
+                abilityDetailMap: {
+                    "/abilities/speed_aura": { name: "Speed Aura" },
+                    "/abilities/fireball": { name: "Fireball" },
+                    "/abilities/poke": { name: "Poke" },
+                    "/abilities/minor_heal": { name: "Minor Heal" },
+                },
                 levelExperienceTable: Array.from({ length: 41 }, (_, level) => level < 2 ? 0 : Math.round(2500 * (level - 1) ** 2.4)),
                 skillDetailMap: {
                     "/skills/total_level": { name: "Total Level" },
@@ -142,6 +151,10 @@
                     "/items/arcane_log": { name: "Arcane Log", guildCreditConversions: [{ creditItemHrid: "/items/green_guild_credit", itemCount: 1, creditCount: 4 }] },
                     "/items/amethyst": { name: "Amethyst", guildCreditConversions: [{ creditItemHrid: "/items/purple_guild_credit", itemCount: 2, creditCount: 1 }] },
                     "/items/green_guild_credit": { name: "Green Guild Credit" },
+                    "/items/speed_aura": { name: "Speed Aura", abilityBookDetail: { abilityHrid: "/abilities/speed_aura", experienceGain: 500 } },
+                    "/items/fireball": { name: "Fireball", abilityBookDetail: { abilityHrid: "/abilities/fireball", experienceGain: 50 } },
+                    "/items/poke": { name: "Poke", abilityBookDetail: { abilityHrid: "/abilities/poke", experienceGain: 50 } },
+                    "/items/minor_heal": { name: "Minor Heal", abilityBookDetail: { abilityHrid: "/abilities/minor_heal", experienceGain: 50 } },
                     "/items/purple_guild_credit": { name: "Purple Guild Credit" },
                     "/items/guild_token": {
                         name: "Guild Token",
@@ -182,6 +195,12 @@
                 },
                 character: { id: 1, name: "Ada" },
                 characterSkills: skills(1, 1812, 154, 136),
+                characterAbilities: [
+                    { abilityHrid: "/abilities/speed_aura", level: 12, experience: 850000, slotNumber: 1 },
+                    { abilityHrid: "/abilities/fireball", level: 25, experience: 5200000, slotNumber: 2 },
+                    { abilityHrid: "/abilities/poke", level: 8, experience: 300000, slotNumber: 0 },
+                    { abilityHrid: "/abilities/minor_heal", level: 0, experience: 0, slotNumber: 0 },
+                ],
                 characterGuildBuffLevelMap: { "/guild_buffs/force_combat": 1, "/guild_buffs/force_skilling": 0, "/guild_buffs/scholar_skilling": 0 },
             });
             send({ type: "profile_shared", profile: { sharableCharacter: { id: 2, name: "Babbage" }, characterSkills: skills(2, 1691, 129, 151) } });

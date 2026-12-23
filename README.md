@@ -19,7 +19,7 @@ It never sends gameplay commands or automatically requests profiles. Its only ad
 - Locally cached member profiles and capture age
 - Manual snapshots with average-level change comparison
 - Weekly skilling and combat trial signup counts
-- Skilling plan: the signup layout with the highest total level under slot limits, with right-spot, wrong-trial and not-signed-up flags
+- My abilities: books and market cost to take any of your own abilities from its current level and exp to a target level
 - Previous-week signup tracking, with an unsigned status recorded only when neither trial category was joined
 - Per-trial signup levels, level ranges, the game-reported trial level, and member rosters
 - A **Recruit message** button that drafts a recruitment post linking your guild for the Recruit channel
@@ -47,7 +47,7 @@ It never sends gameplay commands or automatically requests profiles. Its only ad
 
 The script includes `@updateURL` and `@downloadURL` metadata. Tampermonkey will detect a pushed release when its `@version` is newer than the installed version. You can also trigger **Check for userscript updates** from the Tampermonkey dashboard.
 
-The monitor header displays its running version. The current release is `v0.17.1`.
+The monitor header displays its running version. The current release is `v0.18.0`.
 
 ## Collecting member skill data
 
@@ -116,21 +116,17 @@ The **Members** tab tracks attendance over the last 7 finished trial weeks (as m
 
 A week counts as missed when the member had no skilling or combat signup and this browser saw the roster during that week's last day. The current week is never counted. Weeks the monitor did not see, or saw only early, count as *unknown*, not missed, so the count builds up over the weeks you have the game open. The record is kept locally for up to 12 weeks.
 
-## Skilling plan
+## My abilities
 
-The **Skilling plan** tab answers: if every member signs up for exactly one of this week's skilling trials, where should each person go so the guild's total level, summed over all of the trials, is as high as possible? Each trial can only take its open slots (20 plus 2 per Skilling Encampment level). Slots already held by signed-up members without a captured profile stay reserved for them.
+The **My abilities** tab is a planner for your own character, not the guild. It lists every ability you have learned, with equipped slots first, and shows each one's level, total exp and progress to the next level. Type a **target level** for any ability and the row shows:
 
-This is an assignment problem. The monitor solves it exactly with the Hungarian algorithm, using each member's captured skill levels. A guild-size roster takes a few milliseconds. When slots are plentiful, the answer is simply each member's highest skill among this week's trials. When a trial fills, the members who lose the fewest levels by going elsewhere are the ones moved. On exact ties, a member's current signup is kept.
+- **Books**: how many ability books it takes to get from your current exp to the target. Partial books round up. An ability you haven't learned yet takes one extra book to learn.
+- **Price per book**: the lowest ask from the official market feed, or the Fair or Bid price (labeled) when there is no ask.
+- **Cost**: books × price.
 
-The tab shows the planned total and the total signed up now for each trial, then every member with a flag:
+The totals at the top add up every ability with a target. Leave the target blank to see just the books to the next level. Targets are saved in this browser for each character.
 
-- **Right spot**: signed up for their planned trial.
-- **Wrong trial**: signed up for a different skilling trial, with the trial to move to.
-- **No skilling signup · combat only**: signed up for combat but not skilling.
-- **Not signed up for any trial**: no skilling or combat signup.
-- **No open slot**: every open slot went to a higher level.
-
-Members not signed up for any trial are also listed at the top, including those without a profile. Members without captured levels are listed separately; open their Profile to include them. The plan is a suggestion only and never changes signups.
+Levels use the game's own `levelExperienceTable`, and exp per book comes from each book's `abilityBookDetail.experienceGain`. Your abilities come from `init_character_data` and update whenever the game reports changed abilities (`endCharacterAbilities`), for example after you read a book. **Refresh prices** reloads the market feed. The planner never buys or uses books.
 
 ## Guild Points, buildings, and leaderboards
 

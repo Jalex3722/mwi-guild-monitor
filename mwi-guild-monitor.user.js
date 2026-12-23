@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MWI Guild Monitor
 // @namespace    https://github.com/local/mwi-guild-monitor
-// @version      0.17.1
+// @version      0.18.0
 // @description  Guild, trial, shrine, and market analytics with manual profile lookup for Milky Way Idle leaders and officers.
 // @author       Jack
 // @homepageURL  https://github.com/Jalex3722/mwi-guild-monitor
@@ -588,6 +588,127 @@
         };
     }
 
+    // ---- Ability level planner (your own character) ----
+    // Ability levels use the game's levelExperienceTable (total exp needed for each level). Each ability
+    // book adds its item's abilityBookDetail.experienceGain. An ability at level 0 (not learned) takes
+    // one extra book to learn before exp counts.
+    function normalizeCharacterAbilities(value) {
+        const list = Array.isArray(value) ? value : Object.values(asObject(value));
+        return list
+            .filter((entry) => entry && typeof entry === "object" && (entry.abilityHrid || entry.hrid))
+            .map((entry) => {
+                const level = Number(entry.level);
+                const experience = Number(entry.experience);
+                const slot = Number(entry.slotNumber);
+                return {
+                    abilityHrid: String(entry.abilityHrid || entry.hrid),
+                    level: Number.isFinite(level) && level >= 0 ? Math.floor(level) : 0,
+                    experience: Number.isFinite(experience) && experience >= 0 ? experience : 0,
+                    slotNumber: Number.isFinite(slot) && slot > 0 ? slot : 0,
+                };
+            });
+    }
+
+    function mergeCharacterAbilities(current, updates) {
+        const byHrid = new Map(normalizeCharacterAbilities(current).map((entry) => [entry.abilityHrid, entry]));
+        normalizeCharacterAbilities(updates).forEach((entry) => byHrid.set(entry.abilityHrid, entry));
+        return [...byHrid.values()];
+    }
+
+    function getMaxTableLevel(levelExperienceTable) {
+        const table = Array.isArray(levelExperienceTable) ? levelExperienceTable : [];
+        for (let index = table.length - 1; index >= 1; index -= 1) {
+            if (table[index] !== null && table[index] !== undefined && Number.isFinite(Number(table[index]))) return index;
+        }
+        return 0;
+    }
+
+    function calculateAbilityBooks({ level, experience, targetLevel, experienceGain, levelExperienceTable }) {
+        const table = Array.isArray(levelExperienceTable) ? levelExperienceTable : [];
+        const maxLevel = getMaxTableLevel(table);
+        const target = Number(targetLevel);
+        const perBook = Number(experienceGain);
+        const currentLevel = Number(level) || 0;
+        const currentExperience = Number(experience) || 0;
+        if (!maxLevel) return { status: "noTable", maxLevel };
+        if (!Number.isInteger(target) || target < 1 || target > maxLevel) return { status: "invalidTarget", maxLevel };
+        if (!Number.isFinite(perBook) || perBook <= 0) return { status: "noBookData", maxLevel };
+        const targetExperience = Number(table[target]);
+        const learned = currentLevel > 0;
+        if (learned && (currentLevel >= target || currentExperience >= targetExperience)) {
+            return { status: "reached", maxLevel, targetExperience, experienceNeeded: 0, unlockBooks: 0, levelingBooks: 0, totalBooks: 0, leftoverExperience: 0 };
+        }
+        const startExperience = learned ? currentExperience : 0;
+        const experienceNeeded = Math.max(0, targetExperience - startExperience);
+        const unlockBooks = learned ? 0 : 1;
+        const levelingBooks = Math.ceil(experienceNeeded / perBook);
+        return {
+            status: "ready",
+            maxLevel,
+            targetExperience,
+            experienceNeeded,
+            unlockBooks,
+            levelingBooks,
+            totalBooks: unlockBooks + levelingBooks,
+            leftoverExperience: levelingBooks * perBook - experienceNeeded,
+        };
+    }
+
+    function getAbilityBookItem(abilityHrid, itemDetails = {}) {
+        const details = asObject(itemDetails);
+        const direct = String(abilityHrid).replace("/abilities/", "/items/");
+        if (asObject(details[direct]).abilityBookDetail) return direct;
+        const match = Object.entries(details).find(([, detail]) => asObject(asObject(detail).abilityBookDetail).abilityHrid === abilityHrid);
+        return match ? match[0] : direct;
+    }
+
+    function planAbilityLevels({ abilities = [], targets = {}, abilityDetails = {}, itemDetails = {}, levelExperienceTable = [], marketData = {} }) {
+        const table = Array.isArray(levelExperienceTable) ? levelExperienceTable : [];
+        const maxLevel = getMaxTableLevel(table);
+        const rows = normalizeCharacterAbilities(abilities).map((ability) => {
+            const detail = asObject(asObject(abilityDetails)[ability.abilityHrid]);
+            const bookItemHrid = getAbilityBookItem(ability.abilityHrid, itemDetails);
+            const bookDetail = asObject(asObject(asObject(itemDetails)[bookItemHrid]).abilityBookDetail);
+            const experienceGain = Number(bookDetail.experienceGain) || null;
+            const levelStart = Number(table[ability.level]);
+            const levelEnd = Number(table[ability.level + 1]);
+            const progress = ability.level > 0 && Number.isFinite(levelStart) && Number.isFinite(levelEnd) && levelEnd > levelStart
+                ? Math.min(1, Math.max(0, (ability.experience - levelStart) / (levelEnd - levelStart))) : null;
+            const rawTarget = Number(asObject(targets)[ability.abilityHrid]);
+            const targetLevel = Number.isInteger(rawTarget) && rawTarget > 0 ? rawTarget : null;
+            const plan = targetLevel === null ? null : calculateAbilityBooks({ ...ability, targetLevel, experienceGain, levelExperienceTable: table });
+            const next = ability.level < maxLevel ? calculateAbilityBooks({ ...ability, targetLevel: ability.level + 1, experienceGain, levelExperienceTable: table }) : null;
+            const quote = getMarketQuote(bookItemHrid, marketData);
+            const cost = plan && plan.status === "ready" && quote.unitPrice ? plan.totalBooks * quote.unitPrice : plan && plan.status === "reached" ? 0 : null;
+            return {
+                ...ability,
+                name: detail.name || prettifyHrid(ability.abilityHrid),
+                sortIndex: Number(detail.sortIndex) || 0,
+                isAura: /aura/i.test(ability.abilityHrid),
+                equipped: ability.slotNumber > 0,
+                bookItemHrid,
+                experienceGain,
+                progress,
+                experienceToNextLevel: Number.isFinite(levelEnd) ? Math.max(0, levelEnd - ability.experience) : null,
+                nextLevelBooks: next && next.status === "ready" ? next.totalBooks : null,
+                targetLevel,
+                plan,
+                quote,
+                cost,
+            };
+        }).sort((left, right) => Number(right.equipped) - Number(left.equipped) || (left.slotNumber || 99) - (right.slotNumber || 99)
+            || Number(right.isAura) - Number(left.isAura) || right.level - left.level || left.name.localeCompare(right.name));
+        const planned = rows.filter((row) => row.plan && row.plan.status === "ready");
+        return {
+            rows,
+            maxLevel,
+            plannedCount: planned.length,
+            totalBooks: planned.reduce((sum, row) => sum + row.plan.totalBooks, 0),
+            totalCost: planned.reduce((sum, row) => sum + (row.cost || 0), 0),
+            unpricedCount: planned.filter((row) => row.cost === null).length,
+        };
+    }
+
     function getGuildBuffLevel(guildBuffLevels, guildBuffHrid) {
         const record = asObject(guildBuffLevels)[guildBuffHrid];
         const value = record && typeof record === "object" ? record.level ?? record.currentLevel : record;
@@ -640,6 +761,7 @@
         let guildShrineDetails = {};
         let leaderboardTypeDetails = {};
         let levelExperienceTable = [];
+        let abilityDetails = {};
 
         while (pending.length && visited.size < 24) {
             const raw = pending.shift();
@@ -662,12 +784,14 @@
             if (Object.keys(shrines).length) guildShrineDetails = shrines;
             if (Object.keys(types).length) leaderboardTypeDetails = types;
             if (Array.isArray(value.levelExperienceTable) && value.levelExperienceTable.length) levelExperienceTable = value.levelExperienceTable;
+            const abilityMap = asObject(value.abilityDetailMap);
+            if (Object.keys(abilityMap).length) abilityDetails = abilityMap;
             ["data", "payload", "message", "initClientData", "clientData", "gameData"].forEach((key) => {
                 if (value[key]) pending.push(value[key]);
             });
         }
 
-        return { itemDetails, guildBuffDetails, guildBuildingDetails, guildShrineDetails, leaderboardTypeDetails, levelExperienceTable };
+        return { itemDetails, guildBuffDetails, guildBuildingDetails, guildShrineDetails, leaderboardTypeDetails, levelExperienceTable, abilityDetails };
     }
 
     function analyzeGuildEconomy({
@@ -1162,63 +1286,7 @@
 
         const skilling = skillingHrids.map((hrid) => makeTrial(hrid, "skilling"));
         const combat = combatHrids.map((hrid) => makeTrial(hrid, "combat"));
-        const eligibleMembers = currentMembers.filter((member) => skilling.some((trial) => {
-            const level = getProfileSkillLevel(member, trial.skillHrid);
-            return Number.isFinite(level);
-        }));
-        // Members the plan cannot place (no captured levels) still hold their current slots.
-        const eligibleIds = new Set(eligibleMembers.map((member) => String(member.id)));
-        const planCapacities = new Map(skilling.map((trial) => [
-            trial.trialHrid,
-            Number.isFinite(trial.capacity) ? Math.max(0, trial.capacity - trial.signups.filter((entry) => !eligibleIds.has(String(entry.memberId))).length) : null,
-        ]));
-        const recommendations = buildSkillingRecommendations(eligibleMembers, skilling, aggregate.skills, trialDetails, skillDetails, planCapacities);
         const medianSuggestions = buildMedianTrialSuggestions(currentMembers, skilling, aggregate.skills);
-        const recommendationById = new Map(recommendations.map((entry) => [String(entry.memberId), entry]));
-        const memberComparisons = currentMembers.map((member) => {
-            const recommendation = recommendationById.get(String(member.id));
-            if (recommendation) return recommendation;
-            const currentTrial = skilling.find((trial) => trial.trialHrid === member.currentSkillingTrialHrid);
-            return {
-                memberId: member.id,
-                memberName: member.name,
-                currentTrialHrid: member.currentSkillingTrialHrid,
-                currentTrialName: currentTrial ? currentTrial.name : member.currentSkillingTrialHrid
-                    ? getTrialName(member.currentSkillingTrialHrid, trialDetails, skillDetails) : "No skilling signup",
-                recommendedTrialHrid: "",
-                recommendedTrialName: "Unknown",
-                recommendedLevel: null,
-                signupStatus: member.profile && member.profile.skills.length ? "ineligible" : "missingProfile",
-                reason: member.profile && member.profile.skills.length ? "No captured level for a current trial skill" : "Profile skill levels not captured",
-            };
-        }).sort((left, right) => left.memberName.localeCompare(right.memberName));
-        const optimalDistribution = skilling.map((trial) => {
-            const assignments = recommendations.filter((entry) => entry.recommendedTrialHrid === trial.trialHrid)
-                .sort((left, right) => left.memberName.localeCompare(right.memberName));
-            const actualProfileLevels = trial.signups.map((entry) => getProfileSkillLevel(memberById.get(String(entry.memberId)), trial.skillHrid)).filter(Number.isFinite);
-            const targetTotalLevel = assignments.reduce((sum, entry) => sum + entry.recommendedLevel, 0);
-            const actualTotalLevel = actualProfileLevels.reduce((sum, level) => sum + level, 0);
-            const unknownActualCount = trial.signups.filter((entry) => !recommendationById.has(String(entry.memberId))).length;
-            return {
-                trialHrid: trial.trialHrid,
-                trialName: trial.name,
-                assignments,
-                actualSignups: trial.signups,
-                actualProfileCount: actualProfileLevels.length,
-                actualAverageLevel: actualProfileLevels.length ? actualProfileLevels.reduce((sum, level) => sum + level, 0) / actualProfileLevels.length : null,
-                targetProfileCount: assignments.length,
-                targetAverageLevel: assignments.length ? targetTotalLevel / assignments.length : null,
-                targetTotalLevel,
-                actualTotalLevel,
-                capacity: trial.capacity,
-                planCapacity: planCapacities.get(trial.trialHrid),
-                unknownActualCount,
-                aligned: assignments.filter((entry) => entry.signupStatus === "aligned"),
-                signedElsewhere: assignments.filter((entry) => entry.currentTrialHrid !== trial.trialHrid),
-            };
-        });
-        const plannedTotalLevel = optimalDistribution.reduce((sum, trial) => sum + trial.targetTotalLevel, 0);
-        const currentTotalLevel = optimalDistribution.reduce((sum, trial) => sum + trial.actualTotalLevel, 0);
         const auraTracking = currentMembers
             .filter((member) => member.desiredAuraHrid)
             .map((member) => {
@@ -1244,161 +1312,13 @@
             hasTrialData: skilling.length > 0 || combat.length > 0,
             skilling,
             combat,
-            recommendations,
-            memberComparisons,
-            missingRecommendedSignup: recommendations.filter((entry) => entry.signupStatus === "combatOnly" || entry.signupStatus === "unsigned"),
-            wrongRecommendedSignup: recommendations.filter((entry) => entry.signupStatus === "different"),
             medianSuggestions,
-            optimalDistribution,
-            plannedTotalLevel,
-            currentTotalLevel,
-            noSlotRecommendations: recommendations.filter((entry) => entry.signupStatus === "noSlot"),
             auraTracking,
             skillingSignedCount: currentMembers.filter((member) => member.currentSkillingTrialHrid).length,
             combatSignedCount: currentMembers.filter((member) => member.currentCombatTrialHrid).length,
             anyTrialSignedCount: currentMembers.filter((member) => member.currentSkillingTrialHrid || member.currentCombatTrialHrid).length,
             unsignedTrials: currentMembers.filter((member) => !member.currentSkillingTrialHrid && !member.currentCombatTrialHrid),
         };
-    }
-
-    // Optimal skilling roster: each member joins at most one of this week's skilling trials, each trial
-    // holds at most its open slots, and the plan maximizes the total captured level summed over all
-    // trials. This is an assignment problem, solved exactly with the Hungarian algorithm. On exact ties
-    // a member's current signup is kept so nobody is asked to move for no gain.
-    const PLAN_KEEP_CURRENT_BONUS = 1e-6;
-
-    function buildSkillingRecommendations(members, trials, aggregateSkills = [], trialDetails = {}, skillDetails = {}, capacities = null) {
-        if (!trials.length) return [];
-        const medianBySkill = new Map(aggregateSkills.map((skill) => [skill.skillHrid, skill.median]));
-        const candidates = members
-            .map((member) => {
-                const options = trials
-                    .map((trial) => {
-                        const level = getProfileSkillLevel(member, trial.skillHrid);
-                        const guildMedian = medianBySkill.get(trial.skillHrid);
-                        return { trial, level, guildMedian, medianDifference: Number.isFinite(guildMedian) ? level - guildMedian : level };
-                    })
-                    .filter((option) => Number.isFinite(option.level));
-                return { member, options };
-            })
-            .filter((candidate) => candidate.options.length)
-            .sort((left, right) => left.member.name.localeCompare(right.member.name) || String(left.member.id).localeCompare(String(right.member.id)));
-        if (!candidates.length) return [];
-
-        const capacityFor = (trial) => {
-            const value = capacities ? capacities.get(trial.trialHrid) : null;
-            return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : candidates.length;
-        };
-        const slots = trials.flatMap((trial) => Array(Math.min(capacityFor(trial), candidates.length)).fill(trial.trialHrid));
-        // One "no slot" column per member keeps the problem solvable when slots run out.
-        const columnCount = slots.length + candidates.length;
-        const unavailable = 1e9;
-        const optionMaps = candidates.map((candidate) => new Map(candidate.options.map((option) => [option.trial.trialHrid, option])));
-        const costs = candidates.map((candidate, row) => Array.from({ length: columnCount }, (_, column) => {
-            if (column >= slots.length) return 0;
-            const option = optionMaps[row].get(slots[column]);
-            if (!option) return unavailable;
-            const keep = candidate.member.currentSkillingTrialHrid === slots[column] ? PLAN_KEEP_CURRENT_BONUS : 0;
-            return -(option.level + keep);
-        }));
-        const columnForRow = solveAssignment(costs);
-
-        const assignments = candidates.map((candidate, row) => {
-            const column = columnForRow[row];
-            const option = column < slots.length && costs[row][column] !== unavailable ? optionMaps[row].get(slots[column]) : null;
-            const currentHrid = candidate.member.currentSkillingTrialHrid;
-            const currentTrial = trials.find((trial) => trial.trialHrid === currentHrid) || null;
-            const currentLevel = currentTrial ? getProfileSkillLevel(candidate.member, currentTrial.skillHrid) : null;
-            const best = [...candidate.options].sort((left, right) => right.level - left.level)[0];
-            const isAligned = Boolean(option) && currentHrid === option.trial.trialHrid;
-            const signupStatus = !option ? "noSlot"
-                : isAligned ? "aligned"
-                : currentHrid ? "different"
-                : candidate.member.currentCombatTrialHrid ? "combatOnly" : "unsigned";
-            let reason = "Highest total level for the guild";
-            if (!option) reason = "Every open slot in this week's skilling trials goes to a higher level";
-            else if (!currentHrid) reason = `No skilling signup; best spot is ${option.trial.name}`;
-            else if (!isAligned) reason = `Signed for ${currentTrial ? currentTrial.name : getTrialName(currentHrid, trialDetails, skillDetails)}; best spot is ${option.trial.name}`;
-            return {
-                memberId: candidate.member.id,
-                memberName: candidate.member.name,
-                currentTrialHrid: currentHrid,
-                currentTrialName: currentTrial ? currentTrial.name : currentHrid
-                    ? getTrialName(currentHrid, trialDetails, skillDetails) : "No skilling signup",
-                currentLevel,
-                recommendedTrialHrid: option ? option.trial.trialHrid : "",
-                recommendedTrialName: option ? option.trial.name : "No open slot",
-                recommendedLevel: option ? option.level : null,
-                recommendedGuildMedian: option ? option.guildMedian : null,
-                medianDifference: option ? option.medianDifference : null,
-                bestTrialName: best.trial.name,
-                bestLevel: best.level,
-                isAligned,
-                signupStatus,
-                reason,
-            };
-        });
-
-        return assignments.sort((left, right) => {
-            if (left.isAligned !== right.isAligned) return left.isAligned ? 1 : -1;
-            return left.memberName.localeCompare(right.memberName);
-        });
-    }
-
-    // Hungarian algorithm (shortest augmenting path with potentials) for a rows x columns cost matrix
-    // with rows <= columns. Returns the column chosen for each row, minimizing the total cost.
-    function solveAssignment(costs) {
-        const rows = costs.length;
-        if (!rows) return [];
-        const columns = costs[0].length;
-        if (columns < rows) throw new Error("solveAssignment needs at least as many columns as rows");
-        const rowPotentials = new Float64Array(rows + 1);
-        const columnPotentials = new Float64Array(columns + 1);
-        const matchedRows = new Int32Array(columns + 1);
-        const previousColumns = new Int32Array(columns + 1);
-        for (let row = 1; row <= rows; row += 1) {
-            matchedRows[0] = row;
-            const minimumCosts = new Float64Array(columns + 1).fill(Infinity);
-            const used = new Uint8Array(columns + 1);
-            let column = 0;
-            do {
-                used[column] = 1;
-                const activeRow = matchedRows[column];
-                let adjustment = Infinity;
-                let nextColumn = 0;
-                for (let candidateColumn = 1; candidateColumn <= columns; candidateColumn += 1) {
-                    if (used[candidateColumn]) continue;
-                    const reducedCost = costs[activeRow - 1][candidateColumn - 1] - rowPotentials[activeRow] - columnPotentials[candidateColumn];
-                    if (reducedCost < minimumCosts[candidateColumn]) {
-                        minimumCosts[candidateColumn] = reducedCost;
-                        previousColumns[candidateColumn] = column;
-                    }
-                    if (minimumCosts[candidateColumn] < adjustment) {
-                        adjustment = minimumCosts[candidateColumn];
-                        nextColumn = candidateColumn;
-                    }
-                }
-                for (let candidateColumn = 0; candidateColumn <= columns; candidateColumn += 1) {
-                    if (used[candidateColumn]) {
-                        rowPotentials[matchedRows[candidateColumn]] += adjustment;
-                        columnPotentials[candidateColumn] -= adjustment;
-                    } else {
-                        minimumCosts[candidateColumn] -= adjustment;
-                    }
-                }
-                column = nextColumn;
-            } while (matchedRows[column]);
-            do {
-                const previous = previousColumns[column];
-                matchedRows[column] = matchedRows[previous];
-                column = previous;
-            } while (column);
-        }
-        const columnForRow = new Array(rows);
-        for (let column = 1; column <= columns; column += 1) {
-            if (matchedRows[column]) columnForRow[matchedRows[column] - 1] = column - 1;
-        }
-        return columnForRow;
     }
 
     function buildMedianTrialSuggestions(members, trials, aggregateSkills) {
@@ -1549,7 +1469,6 @@
         buildRecruitMessage,
         TRIAL_REMINDER_MESSAGE,
         buildTrialReminderWhisper,
-        solveAssignment,
         isReplaceableChatDraft,
         AURA_DEFINITIONS,
         UTILITY_DEFINITIONS,
@@ -1581,6 +1500,11 @@
         getSpecialAbilityDefinition,
         getItemName,
         getMarketQuote,
+        normalizeCharacterAbilities,
+        mergeCharacterAbilities,
+        calculateAbilityBooks,
+        getAbilityBookItem,
+        planAbilityLevels,
         getOfflineDurationMs,
         getTrialCapacity,
         isCurrentSignup,
@@ -1617,7 +1541,7 @@ function startGuildMonitor(Core) {
     "use strict";
 
     const SCRIPT_ID = "mwi-guild-monitor";
-    const SCRIPT_VERSION = "0.17.1";
+    const SCRIPT_VERSION = "0.18.0";
     const STORAGE_KEY = `${SCRIPT_ID}:v1`;
     const MARKET_STORAGE_KEY = `${SCRIPT_ID}:market:v1`;
     const MARKET_REFRESH_MS = 65 * 60_000;
@@ -1635,6 +1559,9 @@ function startGuildMonitor(Core) {
         guildShrineDetails: {},
         leaderboardTypeDetails: {},
         levelExperienceTable: [],
+        abilityDetails: {},
+        characterAbilities: [],
+        abilityTargets: null,
         skillDetails: {},
         itemDetails: {},
         guildBuffDetails: {},
@@ -1732,6 +1659,7 @@ function startGuildMonitor(Core) {
             ["guildShrineDetails", definitions.guildShrineDetails],
             ["leaderboardTypeDetails", definitions.leaderboardTypeDetails],
             ["levelExperienceTable", definitions.levelExperienceTable],
+            ["abilityDetails", definitions.abilityDetails],
         ]) {
             if (Object.keys(value).length && (!onlyMissing || !Object.keys(state[key]).length)) state[key] = value;
         }
@@ -1739,7 +1667,7 @@ function startGuildMonitor(Core) {
     }
 
     function hydrateEconomyDefinitions() {
-        if ([state.itemDetails, state.guildBuffDetails, state.guildBuildingDetails, state.guildShrineDetails, state.leaderboardTypeDetails, state.levelExperienceTable].every((value) => Object.keys(value).length)) return;
+        if ([state.itemDetails, state.guildBuffDetails, state.guildBuildingDetails, state.guildShrineDetails, state.leaderboardTypeDetails, state.levelExperienceTable, state.abilityDetails].every((value) => Object.keys(value).length)) return;
         try {
             const cached = pageWindow.localStorageUtil && pageWindow.localStorageUtil.getInitClientData?.();
             if (cached) applyEconomyDefinitions(cached, true);
@@ -1787,6 +1715,37 @@ function startGuildMonitor(Core) {
         } finally {
             state.marketLoading = false;
             queueRender();
+        }
+    }
+
+    const ABILITY_TARGETS_KEY = `${SCRIPT_ID}:ability-targets:v1`;
+
+    function readAbilityTargets() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(ABILITY_TARGETS_KEY) || "{}");
+            return parsed && typeof parsed === "object" ? parsed : {};
+        } catch (_error) {
+            return {};
+        }
+    }
+
+    function currentAbilityTargets() {
+        const characterId = state.ownCharacter && state.ownCharacter.id !== undefined ? String(state.ownCharacter.id) : "unknown";
+        if (!state.abilityTargets) state.abilityTargets = readAbilityTargets();
+        return Core.asObject(state.abilityTargets[characterId]);
+    }
+
+    function setAbilityTarget(abilityHrid, value) {
+        const characterId = state.ownCharacter && state.ownCharacter.id !== undefined ? String(state.ownCharacter.id) : "unknown";
+        const targets = { ...currentAbilityTargets() };
+        const level = Number(value);
+        if (String(value).trim() === "" || !Number.isInteger(level) || level <= 0) delete targets[abilityHrid];
+        else targets[abilityHrid] = level;
+        state.abilityTargets = { ...state.abilityTargets, [characterId]: targets };
+        try {
+            localStorage.setItem(ABILITY_TARGETS_KEY, JSON.stringify(state.abilityTargets));
+        } catch (_error) {
+            // Targets still work for this session when storage is unavailable.
         }
     }
 
@@ -1944,6 +1903,11 @@ function startGuildMonitor(Core) {
     function handleGameMessage(message) {
         if (!message || typeof message !== "object") return;
         state.lastMessageAt = Date.now();
+        // Ability books, combat and other actions report changed abilities as endCharacterAbilities.
+        if (Array.isArray(message.endCharacterAbilities) && message.endCharacterAbilities.length) {
+            state.characterAbilities = Core.mergeCharacterAbilities(state.characterAbilities, message.endCharacterAbilities);
+            if (state.isOpen && state.activeTab === "abilities") queueRender();
+        }
 
         switch (message.type) {
             case "init_client_data":
@@ -1962,6 +1926,7 @@ function startGuildMonitor(Core) {
                 state.guildWeeklyTrialSet = message.guildWeeklyTrialSet || { skillHrids: [], combatHrids: [] };
                 state.guildBuildingLevels = message.guildBuildingLevelMap || state.guildBuildingLevels;
                 state.ownCharacter = message.character || null;
+                state.characterAbilities = Core.normalizeCharacterAbilities(message.characterAbilities);
                 if (state.guild) {
                     ensureGuildStore();
                     saveProfile({
@@ -2197,8 +2162,11 @@ function startGuildMonitor(Core) {
             #${SCRIPT_ID}-panel .mwigm-trial-none { color: #f19a91; }
             #${SCRIPT_ID}-panel .mwigm-trial-signed::before, #${SCRIPT_ID}-panel .mwigm-trial-none::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 7px; border-radius: 50%; background: currentColor; }
             .mwigm-roster-names { display: block; margin-top: 3px; line-height: 1.35; }
-            .mwigm-plan-table .mwigm-subtext { display: block; margin-top: 2px; }
-            .mwigm-plan-table td:first-child { min-width: 110px; max-width: 220px; overflow-wrap: anywhere; }
+            .mwigm-ability-table .mwigm-subtext { display: block; margin-top: 2px; }
+            .mwigm-ability-table td:first-child { min-width: 120px; }
+            .mwigm-ability-target { width: 72px; padding: 5px 6px; border: 1px solid #40516b; border-radius: 4px; background: #0f1724; color: #f1f5fb; font: inherit; font-variant-numeric: tabular-nums; }
+            .mwigm-ability-target:focus-visible { outline: 2px solid #68d5a9; outline-offset: 1px; }
+            .mwigm-ability-table .mwigm-ability-mobile-summary { display: none; }
             .mwigm-chip { display: inline-block; padding: 1px 5px; border: 1px solid #536681; border-radius: 4px; color: #bdc9d9; font-size: 11px; white-space: nowrap; }
             .mwigm-table .mwigm-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
             .mwigm-chip-good { border-color: #3f9076; color: #77d2b2; }
@@ -2252,6 +2220,7 @@ function startGuildMonitor(Core) {
             .mwigm-purchased { color: #77d2b2; }
             .mwigm-footer { padding: 8px 12px; color: #8190a6; font-size: 11px; border-top: 1px solid #31415c; }
             @media (max-width: 900px) {
+                .mwigm-ability-table .mwigm-ability-mobile-summary { display: block; max-width: 84px; }
                 .mwigm-table-scroll { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
                 .mwigm-table-scroll .mwigm-table :is(th, td):first-child:not([colspan]) { position: sticky; left: 0; z-index: 1; background: #101827; box-shadow: 1px 0 0 #2b3a50; }
                 .mwigm-table-scroll .mwigm-table th:first-child:not([colspan]) { z-index: 2; background: #1c293b; }
@@ -2324,8 +2293,8 @@ function startGuildMonitor(Core) {
                 <button class="mwigm-tab" type="button" data-tab="skills">Skills</button>
                 <button class="mwigm-tab" type="button" data-tab="members">Members</button>
                 <button class="mwigm-tab" type="button" data-tab="auras">Auras</button>
+                <button class="mwigm-tab" type="button" data-tab="abilities">My abilities</button>
                 <button class="mwigm-tab" type="button" data-tab="trials">Trials</button>
-                <button class="mwigm-tab" type="button" data-tab="plan">Skilling plan</button>
                 <button class="mwigm-tab" type="button" data-tab="results">Results</button>
                 <button class="mwigm-tab" type="button" data-tab="guild">Guild</button>
                 <button class="mwigm-tab" type="button" data-tab="shrines">Shrines</button>
@@ -2450,7 +2419,13 @@ function startGuildMonitor(Core) {
     }
 
     function renderToolbar(aggregate) {
-        const searchPlaceholder = state.activeTab === "skills" ? "Find a skill" : state.activeTab === "trials" || state.activeTab === "plan" ? "Find a trial or member" : state.activeTab === "auras" ? "Find a member or ability" : state.activeTab === "results" ? "Find a trial or week" : state.activeTab === "guild" ? "Find a building or shrine" : state.activeTab === "shrines" ? "Find a shrine, credit, or item" : "Find a member";
+        const searchPlaceholder = state.activeTab === "skills" ? "Find a skill" : state.activeTab === "trials" ? "Find a trial or member" : state.activeTab === "auras" ? "Find a member or ability" : state.activeTab === "results" ? "Find a trial or week" : state.activeTab === "guild" ? "Find a building or shrine" : state.activeTab === "shrines" ? "Find a shrine, credit, or item" : "Find a member";
+        if (state.activeTab === "abilities") {
+            return `
+                <input class="mwigm-input" data-control="query" type="search" placeholder="Find an ability" value="${escapeHtml(state.query)}" aria-label="Find an ability">
+                <button class="mwigm-command mwigm-command-primary" type="button" data-action="refresh-market" title="Refresh official market prices" ${state.marketLoading ? "disabled" : ""}>${state.marketLoading ? "Refreshing" : "Refresh prices"}</button>
+            `;
+        }
         if (state.activeTab === "results") {
             return `<input class="mwigm-input" data-control="query" type="search" placeholder="${searchPlaceholder}" value="${escapeHtml(state.query)}" aria-label="${searchPlaceholder}">`;
         }
@@ -2476,7 +2451,7 @@ function startGuildMonitor(Core) {
 
         return `
             <input class="mwigm-input" data-control="query" type="search" placeholder="${searchPlaceholder}" value="${escapeHtml(state.query)}" aria-label="${searchPlaceholder}">
-            ${state.activeTab === "trials" || state.activeTab === "plan" ? "" : `<select class="mwigm-select" data-control="sort" aria-label="Sort results">${withSelectedOption(sortOptions, state.sort)}</select>`}
+            ${state.activeTab === "trials" ? "" : `<select class="mwigm-select" data-control="sort" aria-label="Sort results">${withSelectedOption(sortOptions, state.sort)}</select>`}
             <button class="mwigm-command" type="button" data-action="snapshot" ${aggregate.coveredCount ? "" : "disabled"}>Snapshot</button>
             <button class="mwigm-command mwigm-command-primary" type="button" data-action="export" ${aggregate.coveredCount ? "" : "disabled"}>Export CSV</button>
         `;
@@ -2487,12 +2462,12 @@ function startGuildMonitor(Core) {
             return emptyState("No guild data yet", "Reload Milky Way Idle after enabling the userscript.");
         }
         if (state.activeTab === "guild") return renderGuild();
+        if (state.activeTab === "abilities") return renderAbilityPlanner();
         if (!aggregate.memberCount) {
             return emptyState("Waiting for the roster", "Open the Guild panel or reload the game.");
         }
         if (state.activeTab === "members") return renderMembers(aggregate);
         if (state.activeTab === "trials") return renderTrials(aggregate);
-        if (state.activeTab === "plan") return renderSkillingPlan(aggregate);
         if (state.activeTab === "results") return renderResults();
         if (state.activeTab === "auras") return renderAuras(aggregate);
         if (state.activeTab === "shrines") return renderShrines();
@@ -2628,6 +2603,67 @@ function startGuildMonitor(Core) {
         return `<span class="mwigm-chip ${className}" title="${escapeHtml(title)}">${rank} ${escapeHtml(choice.trialName)}</span>`;
     }
 
+    function renderAbilityPlanner() {
+        const plan = Core.planAbilityLevels({
+            abilities: state.characterAbilities,
+            targets: currentAbilityTargets(),
+            abilityDetails: state.abilityDetails,
+            itemDetails: state.itemDetails,
+            levelExperienceTable: state.levelExperienceTable,
+            marketData: state.marketData,
+        });
+        if (!plan.rows.length) {
+            return emptyState("No abilities received yet", "Reload the game with the userscript enabled so it can read your character's abilities.");
+        }
+        const query = state.query.toLocaleLowerCase();
+        const rows = plan.rows.filter((row) => !query || row.name.toLocaleLowerCase().includes(query));
+        const priceText = (row) => row.quote.unitPrice ? `${formatCoins(row.quote.unitPrice)}${row.quote.source === "ask" ? "" : ` (${row.quote.source})`}` : "No price";
+        const body = rows.map((row) => {
+            const progress = row.level > 0 && row.progress !== null ? ` · ${formatPercent(row.progress)} to ${row.level + 1}` : "";
+            const tags = [
+                row.equipped ? `<span class="mwigm-chip mwigm-chip-good">Slot ${row.slotNumber}</span>` : "",
+                row.isAura ? `<span class="mwigm-chip">Aura</span>` : "",
+            ].join("");
+            const result = !row.plan
+                ? `<span class="mwigm-muted">Set a target</span>${row.nextLevelBooks !== null ? `<span class="mwigm-subtext">Next level: ${formatExactNumber(row.nextLevelBooks)} book${row.nextLevelBooks === 1 ? "" : "s"}</span>` : ""}`
+                : row.plan.status === "reached" ? `<span class="mwigm-chip mwigm-chip-good">Already reached</span>`
+                : row.plan.status === "invalidTarget" ? `<span class="mwigm-chip mwigm-chip-warn">Target must be 1–${plan.maxLevel}</span>`
+                : row.plan.status === "noBookData" ? `<span class="mwigm-chip mwigm-chip-warn">Book data missing</span>`
+                : row.plan.status === "noTable" ? `<span class="mwigm-chip mwigm-chip-warn">Level table missing</span>`
+                : `<strong>${formatExactNumber(row.plan.totalBooks)} book${row.plan.totalBooks === 1 ? "" : "s"}</strong><span class="mwigm-subtext">${formatExactNumber(row.plan.experienceNeeded)} exp${row.plan.unlockBooks ? " + 1 to learn" : ""}</span>`;
+            const cost = row.plan && row.plan.status === "ready"
+                ? row.cost === null ? `<span class="mwigm-muted">No price</span>` : `<strong>${formatCoins(row.cost)}</strong>`
+                : row.plan && row.plan.status === "reached" ? "0" : "--";
+            return `<tr>
+                <td><span class="mwigm-member-heading"><span class="mwigm-member-name">${escapeHtml(row.name)}</span>${tags}</span></td>
+                <td><strong>${row.level}</strong><span class="mwigm-subtext">${formatExactNumber(row.experience)} exp${progress}</span></td>
+                <td><input class="mwigm-ability-target" type="number" inputmode="numeric" min="1" max="${plan.maxLevel || 200}" step="1" data-ability-target="${escapeHtml(row.abilityHrid)}" value="${row.targetLevel ?? ""}" placeholder="${Math.min(row.level + 1, plan.maxLevel || row.level + 1)}" aria-label="Target level for ${escapeHtml(row.name)}">${row.plan && row.plan.status === "ready" ? `<span class="mwigm-subtext mwigm-ability-mobile-summary">${formatExactNumber(row.plan.totalBooks)} books · ${row.cost === null ? "no price" : formatCoins(row.cost)}</span>` : ""}</td>
+                <td>${result}</td>
+                <td>${escapeHtml(priceText(row))}<span class="mwigm-subtext">${row.experienceGain ? `${formatExactNumber(row.experienceGain)} exp per book` : "Exp per book unknown"}</span></td>
+                <td>${cost}</td>
+            </tr>`;
+        }).join("");
+        const marketAge = state.marketTimestamp ? formatRelativeTime(state.marketTimestamp) : "not loaded";
+        const notices = [
+            !state.levelExperienceTable.length ? "Level thresholds need the game's client definitions. Reload the game after enabling the script." : "",
+            !Object.keys(state.itemDetails).length ? "Ability book data needs the game's client definitions. Reload the game after enabling the script." : "",
+            state.marketError ? `Market prices: ${state.marketError}` : "",
+            plan.unpricedCount ? `No market price for: ${plan.rows.filter((row) => row.plan && row.plan.status === "ready" && row.cost === null).map((row) => row.name).join(", ")}. The total cost leaves ${plan.unpricedCount === 1 ? "that ability" : "those abilities"} out.` : "",
+        ].filter(Boolean);
+        return `
+            <div class="mwigm-notice mwigm-notice-info"><strong>Ability level planner.</strong> Type a target level for any ability to see how many books it takes from your current level and exp, and what they cost at current market prices (lowest ask; Fair or Bid when there is no ask). Targets are saved in this browser. Nothing is bought or used for you.</div>
+            ${notices.map((text) => `<div class="mwigm-notice">${escapeHtml(text)}</div>`).join("")}
+            <div class="mwigm-status">
+                ${metric("Abilities", plan.rows.length)}
+                ${metric("With a target", plan.plannedCount)}
+                ${metric("Books needed", formatExactNumber(plan.totalBooks))}
+                ${metric("Total cost", plan.plannedCount ? formatCoins(plan.totalCost) : "--")}
+            </div>
+            <div class="mwigm-section-title">Your abilities <span>Prices ${escapeHtml(marketAge)}</span></div>
+            <table class="mwigm-table mwigm-ability-table"><thead><tr><th style="width:24%">Ability</th><th>Level</th><th>Target</th><th>Books</th><th>Price per book</th><th>Cost</th></tr></thead><tbody>${body || emptyTableRow(6)}</tbody></table>
+        `;
+    }
+
     function renderGuildLevel() {
         const history = state.guildStore ? state.guildStore.guildExperienceHistory : [];
         const rate = Core.estimateGuildExperienceRate(history);
@@ -2739,60 +2775,6 @@ function startGuildMonitor(Core) {
             ? "Signup reminders are open until the start."
             : `Unsigned members and Remind buttons appear ${escapeHtml(formatUntil(schedule.reminderOpensAt))}, at ${escapeHtml(formatTrialTime(schedule.reminderOpensAt))}: 24 hours before the start, or at the guild week reset if that is later.`;
         return `<div class="mwigm-notice mwigm-notice-info mwigm-trial-schedule">Trials start ${when} · ${escapeHtml(formatUntil(schedule.startAt))}.<br><span class="mwigm-subtext">${reminderLine}</span></div>`;
-    }
-
-    function renderSkillingPlan(aggregate) {
-        const analysis = currentTrialAnalysis(aggregate);
-        if (!analysis.skilling.length) {
-            return emptyState("Waiting for weekly trials", "Reload the game or open Guild > Trials so this week's skilling trials are available.");
-        }
-        const query = state.query.toLocaleLowerCase();
-        const matches = (...values) => !query || values.some((value) => String(value || "").toLocaleLowerCase().includes(query));
-        const flag = (entry) => {
-            if (entry.signupStatus === "aligned") return `<span class="mwigm-chip mwigm-chip-good">Right spot</span>`;
-            if (entry.signupStatus === "different") return `<span class="mwigm-chip mwigm-chip-warn">Wrong trial · move to ${escapeHtml(entry.recommendedTrialName)}</span>`;
-            if (entry.signupStatus === "combatOnly") return `<span class="mwigm-chip mwigm-chip-warn">No skilling signup · combat only</span>`;
-            if (entry.signupStatus === "unsigned") return `<span class="mwigm-chip mwigm-chip-alert">Not signed up for any trial</span>`;
-            if (entry.signupStatus === "noSlot") return `<span class="mwigm-chip">No open slot</span>`;
-            return `<span class="mwigm-chip">Unknown</span>`;
-        };
-        const rightSpot = analysis.recommendations.filter((entry) => entry.signupStatus === "aligned").length;
-        const needAction = analysis.recommendations.filter((entry) => ["different", "combatOnly", "unsigned"].includes(entry.signupStatus)).length;
-        const gain = analysis.plannedTotalLevel - analysis.currentTotalLevel;
-        const trialRows = analysis.optimalDistribution.map((trial) => {
-            const slots = Number.isFinite(trial.planCapacity) ? `${trial.assignments.length}/${trial.planCapacity}` : `${trial.assignments.length}`;
-            const names = trial.assignments.map((entry) => `${entry.memberName} (${entry.recommendedLevel})`).join(", ") || "Nobody";
-            return `<tr><td><span class="mwigm-member-name">${escapeHtml(trial.trialName)}</span><span class="mwigm-subtext mwigm-roster-names">${escapeHtml(names)}</span></td>
-                <td title="Planned members / open slots for members with captured levels"><strong>${escapeHtml(slots)}</strong></td>
-                <td><strong>${formatExactNumber(trial.targetTotalLevel)}</strong></td>
-                <td>${formatExactNumber(trial.actualTotalLevel)}${trial.unknownActualCount ? `<span class="mwigm-subtext">+${trial.unknownActualCount} without profile</span>` : ""}</td></tr>`;
-        }).join("");
-        const memberRows = analysis.recommendations
-            .filter((entry) => matches(entry.memberName, entry.currentTrialName, entry.recommendedTrialName))
-            .map((entry) => `<tr data-plan-status="${escapeHtml(entry.signupStatus)}"><td><span class="mwigm-member-name">${escapeHtml(entry.memberName)}</span></td>
-                <td>${flag(entry)}</td>
-                <td>${escapeHtml(entry.currentTrialName)}${Number.isFinite(entry.currentLevel) ? `<span class="mwigm-subtext">Level ${entry.currentLevel}</span>` : ""}</td>
-                <td><strong>${escapeHtml(entry.recommendedTrialName)}</strong>${Number.isFinite(entry.recommendedLevel) ? `<span class="mwigm-subtext">Level ${entry.recommendedLevel}${entry.bestLevel > entry.recommendedLevel ? ` · best skill ${escapeHtml(entry.bestTrialName)} ${entry.bestLevel} is full` : ""}</span>` : ""}</td></tr>`)
-            .join("");
-        const plannedIds = new Set(analysis.recommendations.map((entry) => String(entry.memberId)));
-        const unplannable = analysis.memberComparisons.filter((entry) => !plannedIds.has(String(entry.memberId)) && matches(entry.memberName, entry.currentTrialName));
-        const unsignedAnyTrial = analysis.unsignedTrials.filter((member) => matches(member.name));
-        return `
-            <div class="mwigm-notice mwigm-notice-info"><strong>Best skilling signups for the highest total level.</strong> Each member can join one of this week's skilling trials, and each trial has limited slots. The plan puts every member with a captured profile where the guild's total level, summed over all trials, is highest. It is solved exactly with the Hungarian assignment algorithm. When open slots are plentiful, this is simply each member's highest skill among this week's trials. It is a suggestion only; no signups are changed.</div>
-            <div class="mwigm-status">
-                ${metric("Planned total", formatExactNumber(analysis.plannedTotalLevel))}
-                ${metric("Signed up now", formatExactNumber(analysis.currentTotalLevel))}
-                ${metric("Right spot", `${rightSpot}/${analysis.recommendations.length}`)}
-                ${metric("Need to act", needAction)}
-            </div>
-            ${unsignedAnyTrial.length ? `<div class="mwigm-notice"><strong>Not signed up for any trial (${unsignedAnyTrial.length}):</strong> ${escapeHtml(unsignedAnyTrial.map((member) => member.name).join(", "))}</div>` : ""}
-            <div class="mwigm-section-title">Trials <span>${gain > 0 ? `+${formatExactNumber(gain)} levels if everyone follows the plan` : "Current signups already match the plan's total"}</span></div>
-            <table class="mwigm-table mwigm-plan-table"><thead><tr><th style="width:40%">Trial and planned members</th><th>Slots</th><th>Planned total</th><th>Signed up now</th></tr></thead><tbody>${trialRows || emptyTableRow(4)}</tbody></table>
-            <div class="mwigm-section-title">Members <span>Flagged members first</span></div>
-            <table class="mwigm-table mwigm-plan-table"><thead><tr><th style="width:22%">Member</th><th>Flag</th><th>Signed up now</th><th>Best spot</th></tr></thead><tbody>${memberRows || emptyTableRow(4)}</tbody></table>
-            ${unplannable.length ? `<div class="mwigm-section-title">Not in the plan <span>No captured levels for this week's skills</span></div>
-            <table class="mwigm-table"><thead><tr><th style="width:30%">Member</th><th>Signed up now</th><th>Why</th></tr></thead><tbody>${unplannable.map((entry) => `<tr><td><span class="mwigm-member-name">${escapeHtml(entry.memberName)}</span></td><td>${escapeHtml(entry.currentTrialName)}</td><td class="mwigm-muted">${escapeHtml(entry.reason)}. Open their Profile to include them.</td></tr>`).join("")}</tbody></table>` : ""}
-        `;
     }
 
     function renderTrials(aggregate) {
@@ -3389,6 +3371,13 @@ function startGuildMonitor(Core) {
         if (event.target.dataset.auraMemberId) {
             setAuraAssignment(event.target.dataset.auraMemberId, event.target.value);
             render();
+            return;
+        }
+        if (event.target.dataset.abilityTarget) {
+            if (event.type === "change") {
+                setAbilityTarget(event.target.dataset.abilityTarget, event.target.value);
+                render();
+            }
             return;
         }
         if (event.target.dataset.control === "icon-target") {

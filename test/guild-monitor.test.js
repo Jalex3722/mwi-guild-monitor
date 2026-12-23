@@ -241,7 +241,7 @@ test("tracks current guild-trial signups and signup levels", () => {
     assert.equal(analysis.unsignedTrials[0].name, "Curie");
 });
 
-test("does not invent optimal positions when no profiles are captured", () => {
+test("lists trial signups even when no profiles are captured", () => {
     const aggregate = Core.aggregateGuild([
         { id: "1", name: "Ada", signedUpSkillingTrialHrid: "cook" },
     ], {});
@@ -253,11 +253,6 @@ test("does not invent optimal positions when no profiles are captured", () => {
 
     assert.equal(aggregate.coveredCount, 0);
     assert.deepEqual(analysis.skilling[0].signups.map((entry) => entry.memberName), ["Ada"]);
-    assert.deepEqual(analysis.recommendations, []);
-    assert.deepEqual(analysis.optimalDistribution[0].assignments, []);
-    assert.equal(analysis.memberComparisons[0].recommendedTrialName, "Unknown");
-    assert.equal(analysis.memberComparisons[0].signupStatus, "missingProfile");
-    assert.equal(analysis.optimalDistribution[0].targetAverageLevel, null);
 });
 
 test("calculates trial capacity from encampment levels", () => {
@@ -416,41 +411,6 @@ test("tracks high-level thresholds alongside trial signup status", () => {
     assert.equal(cooking.thresholdCounts[150].count, 1);
     assert.deepEqual(cooking.maxMembers, ["Ada"]);
     assert.deepEqual(analysis.unsignedTrials.map((member) => member.name), ["Noether"]);
-    assert.deepEqual(analysis.recommendations.map((entry) => entry.memberName).sort(), ["Ada", "Babbage", "Curie", "Noether"]);
-    assert.equal(analysis.memberComparisons.find((entry) => entry.memberName === "Curie").signupStatus, "combatOnly");
-    assert.equal(analysis.memberComparisons.find((entry) => entry.memberName === "Noether").signupStatus, "unsigned");
-    assert.deepEqual(analysis.missingRecommendedSignup.map((entry) => entry.memberName).sort(), ["Curie", "Noether"]);
-    assert.deepEqual(analysis.wrongRecommendedSignup.map((entry) => entry.memberName), ["Babbage"]);
-    assert.equal(analysis.wrongRecommendedSignup[0].currentTrialName, "Mine");
-    assert.equal(analysis.optimalDistribution[0].assignments.length, 4);
-});
-
-test("recommends all eligible members and leaves missing profiles unknown", () => {
-    const aggregate = Core.aggregateGuild([
-        { id: "1", name: "Ada", signedUpSkillingTrialHrid: "cook" },
-        { id: "2", name: "Babbage", signedUpSkillingTrialHrid: "cook" },
-        { id: "3", name: "Curie", signedUpSkillingTrialHrid: "cook" },
-        { id: "4", name: "Noether", signedUpSkillingTrialHrid: "mine" },
-        { id: "5", name: "Unsigned", signedUpSkillingTrialHrid: "" },
-    ], {
-        1: { id: "1", name: "Ada", capturedAt: 1, skills: [{ skillHrid: "/skills/cooking", level: 140 }, { skillHrid: "/skills/mining", level: 100 }] },
-        2: { id: "2", name: "Babbage", capturedAt: 1, skills: [{ skillHrid: "/skills/cooking", level: 90 }, { skillHrid: "/skills/mining", level: 150 }] },
-        5: { id: "5", name: "Unsigned", capturedAt: 1, skills: [{ skillHrid: "/skills/cooking", level: 180 }, { skillHrid: "/skills/mining", level: 180 }] },
-    });
-    const analysis = Core.analyzeTrials({
-        aggregate,
-        weeklyTrialSet: { skillHrids: ["cook", "mine"] },
-        trialDetails: { cook: { skillHrid: "/skills/cooking" }, mine: { skillHrid: "/skills/mining" } },
-    });
-
-    assert.deepEqual(analysis.recommendations.map((entry) => entry.memberName).sort(), ["Ada", "Babbage", "Unsigned"]);
-    assert.equal(analysis.optimalDistribution.reduce((sum, trial) => sum + trial.assignments.length, 0), 3);
-    assert.equal(analysis.memberComparisons.find((entry) => entry.memberName === "Curie").signupStatus, "missingProfile");
-    assert.equal(analysis.memberComparisons.find((entry) => entry.memberName === "Noether").signupStatus, "missingProfile");
-    assert.equal(analysis.memberComparisons.find((entry) => entry.memberName === "Unsigned").signupStatus, "unsigned");
-    assert.deepEqual(analysis.missingRecommendedSignup.map((entry) => entry.memberName), ["Unsigned"]);
-    assert.ok(analysis.wrongRecommendedSignup.every((entry) => entry.currentTrialHrid && entry.currentTrialHrid !== entry.recommendedTrialHrid));
-    assert.equal(analysis.optimalDistribution.reduce((sum, trial) => sum + trial.unknownActualCount, 0), 2);
 });
 
 test("treats the game trial level as information, not a signup requirement", () => {
@@ -468,7 +428,6 @@ test("treats the game trial level as information, not a signup requirement", () 
         trialMinLevels: JSON.stringify({ cook: 180, mine: 250 }),
     });
     assert.deepEqual(analysis.skilling.map((trial) => trial.reportedLevel), [180, 250]);
-    assert.equal(analysis.recommendations.length, 2, "nobody is excluded by the reported trial level");
 });
 
 test("tracks exact-one aura coverage for each combat trial", () => {
@@ -1057,140 +1016,6 @@ test("treats the game's leftover whisper prefix as an empty chat draft", () => {
     assert.equal(Core.isReplaceableChatDraft(null), true);
 });
 
-// Builds a guild with captured profiles plus optional "ghost" members (no profile) signed up for a
-// trial. Ghosts keep their slots, which shrinks the plan's capacity: each skilling trial has 20 slots
-// at skilling encampment level 0.
-function planFixture(levels, { trialHrids = ["cook", "mine", "brew", "wood"], signups = [], combat = [], ghosts = {} } = {}) {
-    const skillHrids = ["/skills/cooking", "/skills/mining", "/skills/brewing", "/skills/woodcutting"].slice(0, trialHrids.length);
-    const roster = levels.map((_, index) => ({
-        id: String(index + 1),
-        name: `Member ${index + 1}`,
-        signedUpSkillingTrialHrid: signups[index] || "",
-        signedUpCombatTrialHrid: combat[index] || "",
-    }));
-    Object.entries(ghosts).forEach(([trialHrid, count]) => {
-        for (let index = 0; index < count; index += 1) {
-            roster.push({ id: `ghost-${trialHrid}-${index}`, name: `Ghost ${trialHrid} ${index}`, signedUpSkillingTrialHrid: trialHrid });
-        }
-    });
-    const profiles = Object.fromEntries(levels.map((row, index) => [String(index + 1), {
-        id: String(index + 1), name: `Member ${index + 1}`, capturedAt: 1,
-        skills: skillHrids.map((skillHrid, skill) => ({ skillHrid, level: row[skill] })),
-    }]));
-    const analysis = Core.analyzeTrials({
-        aggregate: Core.aggregateGuild(roster, profiles),
-        weeklyTrialSet: { skillHrids: trialHrids, combatHrids: [] },
-        trialDetails: Object.fromEntries(trialHrids.map((hrid, index) => [hrid, { skillHrid: skillHrids[index] }])),
-    });
-    const choiceOf = (index) => trialHrids.indexOf(analysis.recommendations.find((entry) => entry.memberId === String(index + 1)).recommendedTrialHrid);
-    return { analysis, choices: levels.map((_, index) => choiceOf(index)) };
-}
-
-test("Hungarian solver finds the minimum-cost assignment on rectangular matrices", () => {
-    assert.deepEqual(Core.solveAssignment([]), []);
-    assert.deepEqual(Core.solveAssignment([[4, 1, 3], [2, 0, 5], [3, 2, 2]]), [1, 0, 2]);
-    let seed = 7;
-    const random = () => (seed = (seed * 48271) % 2147483647) % 50;
-    for (let fixture = 0; fixture < 40; fixture += 1) {
-        const rows = 1 + (fixture % 4);
-        const columns = rows + (fixture % 3);
-        const costs = Array.from({ length: rows }, () => Array.from({ length: columns }, random));
-        const chosen = Core.solveAssignment(costs);
-        assert.equal(new Set(chosen).size, rows, "each column used once");
-        const total = chosen.reduce((sum, column, row) => sum + costs[row][column], 0);
-        let best = Infinity;
-        const search = (row, used, sum) => {
-            if (row === rows) { best = Math.min(best, sum); return; }
-            for (let column = 0; column < columns; column += 1) {
-                if (!used.has(column)) { used.add(column); search(row + 1, used, sum + costs[row][column]); used.delete(column); }
-            }
-        };
-        search(0, new Set(), 0);
-        assert.equal(total, best, `fixture ${fixture}`);
-    }
-});
-
-test("skilling plan puts each member in their highest skill when slots are plentiful", () => {
-    const { analysis, choices } = planFixture([
-        [150, 90, 90, 90],
-        [140, 100, 90, 90],
-        [130, 120, 90, 90],
-        [90, 90, 90, 160],
-    ]);
-    assert.deepEqual(choices, [0, 0, 0, 3], "no forced balancing: members strongest in Cooking all go to Cooking");
-    assert.equal(analysis.plannedTotalLevel, 150 + 140 + 130 + 160);
-    assert.equal(analysis.optimalDistribution.find((trial) => trial.trialHrid === "cook").targetTotalLevel, 420);
-    assert.deepEqual(analysis.noSlotRecommendations, []);
-});
-
-test("skilling plan maximizes the total level under slot caps (brute force check)", () => {
-    const trialHrids = ["cook", "mine", "brew"];
-    let seed = 311;
-    const random = () => ((seed = (seed * 48271) % 2147483647) % 80) + 60;
-    for (let fixture = 0; fixture < 12; fixture += 1) {
-        const levels = Array.from({ length: 6 }, () => trialHrids.map(random));
-        // 18 ghosts in Cooking and 19 in Mining leave 2 and 1 open slots; Brewing keeps 20.
-        const caps = [2, 1, 20];
-        const { analysis, choices } = planFixture(levels, { trialHrids, ghosts: { cook: 18, mine: 19 } });
-        assert.deepEqual(analysis.optimalDistribution.map((trial) => trial.planCapacity), caps);
-        trialHrids.forEach((_, trial) => assert.ok(choices.filter((choice) => choice === trial).length <= caps[trial]));
-        let best = -Infinity;
-        for (let encoded = 0; encoded < 3 ** levels.length; encoded += 1) {
-            let remaining = encoded;
-            const option = levels.map(() => { const choice = remaining % 3; remaining = Math.floor(remaining / 3); return choice; });
-            if (trialHrids.some((_, trial) => option.filter((choice) => choice === trial).length > caps[trial])) continue;
-            best = Math.max(best, option.reduce((sum, choice, member) => sum + levels[member][choice], 0));
-        }
-        const total = choices.reduce((sum, choice, member) => sum + levels[member][choice], 0);
-        assert.equal(total, best, `fixture ${fixture}`);
-        assert.equal(analysis.plannedTotalLevel, best);
-    }
-});
-
-test("skilling plan reports members who cannot get any open slot", () => {
-    // One open Cooking slot and nothing else this week: the higher level member gets it.
-    const { analysis } = planFixture([[120], [150]], { trialHrids: ["cook"], ghosts: { cook: 19 } });
-    const byName = Object.fromEntries(analysis.recommendations.map((entry) => [entry.memberName, entry]));
-    assert.equal(byName["Member 2"].recommendedTrialName, "Cooking");
-    assert.equal(byName["Member 1"].signupStatus, "noSlot");
-    assert.equal(byName["Member 1"].recommendedTrialHrid, "");
-    assert.deepEqual(analysis.noSlotRecommendations.map((entry) => entry.memberName), ["Member 1"]);
-    assert.equal(analysis.plannedTotalLevel, 150);
-});
-
-test("skilling plan flags right spot, wrong trial, combat only and not signed up", () => {
-    const { analysis } = planFixture([
-        [150, 90, 90, 90],
-        [90, 150, 90, 90],
-        [90, 90, 150, 90],
-        [90, 90, 90, 150],
-    ], { signups: ["cook", "cook", "", ""], combat: ["", "", "badger", ""] });
-    const status = Object.fromEntries(analysis.recommendations.map((entry) => [entry.memberName, entry.signupStatus]));
-    assert.deepEqual(status, { "Member 1": "aligned", "Member 2": "different", "Member 3": "combatOnly", "Member 4": "unsigned" });
-    assert.equal(analysis.recommendations.find((entry) => entry.memberName === "Member 2").recommendedTrialName, "Mining");
-    assert.deepEqual(analysis.wrongRecommendedSignup.map((entry) => entry.memberName), ["Member 2"]);
-    assert.deepEqual(analysis.missingRecommendedSignup.map((entry) => entry.memberName).sort(), ["Member 3", "Member 4"]);
-    assert.equal(analysis.currentTotalLevel, 150 + 90);
-    assert.equal(analysis.plannedTotalLevel, 600);
-});
-
-test("skilling plan keeps current signups on exact ties", () => {
-    const levels = [[100, 100, 100, 100], [100, 100, 100, 100], [120, 100, 100, 100]];
-    const { analysis, choices } = planFixture(levels, { signups: ["mine", "wood", "brew"] });
-    assert.deepEqual(choices, [1, 3, 0]);
-    assert.deepEqual(analysis.recommendations.filter((entry) => entry.isAligned).map((entry) => entry.memberName).sort(), ["Member 1", "Member 2"]);
-});
-
-test("skilling plan solves a full-size guild quickly", () => {
-    let seed = 99;
-    const random = () => ((seed = (seed * 48271) % 2147483647) % 120) + 80;
-    const levels = Array.from({ length: 60 }, () => [random(), random(), random(), random()]);
-    const started = Date.now();
-    const { analysis } = planFixture(levels);
-    assert.equal(analysis.recommendations.length, 60);
-    assert.ok(Date.now() - started < 1000, `took ${Date.now() - started}ms`);
-});
-
 test("only the Remind button may replace the leftover whisper prefix", () => {
     const source = require("node:fs").readFileSync(require.resolve("../mwi-guild-monitor.user.js"), "utf8");
     assert.match(source, /prepareChatDraft\(memberId, "Remind", "whisper", Core\.buildTrialReminderWhisper, \{ replaceWhisperPrefix: true \}\);/);
@@ -1235,4 +1060,87 @@ test("flags 3+ missed trial weeks in the last seven finished weeks, consecutive 
     assert.deepEqual(tracking.map((entry) => entry.previousWeekStatus), ["missed", "participated"]);
     assert.equal(Core.RECENT_TRIAL_WEEKS, 7);
     assert.equal(Core.RECENT_TRIAL_MISS_LIMIT, 3);
+});
+
+test("calculates ability books from current level and exp to a target level", () => {
+    const table = [0, 0, 100, 300, 600, 1000];
+    // Level 2 with 150 exp, 50 exp per book, target 4 (600 exp): 450 exp -> 9 books.
+    const plan = Core.calculateAbilityBooks({ level: 2, experience: 150, targetLevel: 4, experienceGain: 50, levelExperienceTable: table });
+    assert.equal(plan.status, "ready");
+    assert.equal(plan.experienceNeeded, 450);
+    assert.equal(plan.totalBooks, 9);
+    assert.equal(plan.unlockBooks, 0);
+    // Partial books round up.
+    assert.equal(Core.calculateAbilityBooks({ level: 2, experience: 160, targetLevel: 4, experienceGain: 50, levelExperienceTable: table }).totalBooks, 9);
+    assert.equal(Core.calculateAbilityBooks({ level: 2, experience: 160, targetLevel: 4, experienceGain: 50, levelExperienceTable: table }).leftoverExperience, 10);
+    // Not learned yet: one book to learn, then exp from zero.
+    const learn = Core.calculateAbilityBooks({ level: 0, experience: 0, targetLevel: 3, experienceGain: 100, levelExperienceTable: table });
+    assert.deepEqual([learn.unlockBooks, learn.levelingBooks, learn.totalBooks], [1, 3, 4]);
+    assert.equal(Core.calculateAbilityBooks({ level: 0, experience: 0, targetLevel: 1, experienceGain: 100, levelExperienceTable: table }).totalBooks, 1);
+    // Already there, bad input.
+    assert.equal(Core.calculateAbilityBooks({ level: 4, experience: 650, targetLevel: 3, experienceGain: 50, levelExperienceTable: table }).status, "reached");
+    assert.equal(Core.calculateAbilityBooks({ level: 2, experience: 150, targetLevel: 6, experienceGain: 50, levelExperienceTable: table }).status, "invalidTarget");
+    assert.equal(Core.calculateAbilityBooks({ level: 2, experience: 150, targetLevel: 4, experienceGain: 0, levelExperienceTable: table }).status, "noBookData");
+    assert.equal(Core.calculateAbilityBooks({ level: 2, experience: 150, targetLevel: 4, experienceGain: 50, levelExperienceTable: [] }).status, "noTable");
+});
+
+test("plans the player's abilities with book counts and market cost", () => {
+    const table = [0, 0, 100, 300, 600, 1000];
+    const plan = Core.planAbilityLevels({
+        abilities: [
+            { abilityHrid: "/abilities/poke", level: 3, experience: 400, slotNumber: 0 },
+            { abilityHrid: "/abilities/speed_aura", level: 2, experience: 120, slotNumber: 1 },
+            { abilityHrid: "/abilities/fireball", level: 1, experience: 0, slotNumber: 2 },
+        ],
+        targets: { "/abilities/speed_aura": 4, "/abilities/poke": 5, "/abilities/fireball": 2 },
+        abilityDetails: { "/abilities/speed_aura": { name: "Speed Aura" }, "/abilities/poke": { name: "Poke" } },
+        itemDetails: {
+            "/items/speed_aura": { abilityBookDetail: { abilityHrid: "/abilities/speed_aura", experienceGain: 500 } },
+            "/items/poke": { abilityBookDetail: { abilityHrid: "/abilities/poke", experienceGain: 50 } },
+            "/items/fireball_book_alt": { abilityBookDetail: { abilityHrid: "/abilities/fireball", experienceGain: 50 } },
+        },
+        levelExperienceTable: table,
+        marketData: { marketData: { "/items/speed_aura": { 0: { a: 2_000_000, b: 1_800_000 } }, "/items/poke": { 0: { a: -1, b: 5_000 } } } },
+    });
+    assert.deepEqual(plan.rows.map((row) => row.name), ["Speed Aura", "Fireball", "Poke"], "equipped slots first, in slot order");
+    const aura = plan.rows[0];
+    assert.equal(aura.isAura, true);
+    assert.equal(aura.plan.totalBooks, 1, "480 exp needed at 500 per book");
+    assert.equal(aura.cost, 2_000_000, "uses the lowest ask");
+    assert.equal(aura.progress, 0.1);
+    const poke = plan.rows[2];
+    assert.equal(poke.plan.totalBooks, 12);
+    assert.equal(poke.quote.source, "bid");
+    assert.equal(poke.cost, 60_000);
+    const fireball = plan.rows[1];
+    assert.equal(fireball.bookItemHrid, "/items/fireball_book_alt", "finds the book by its abilityBookDetail");
+    assert.equal(fireball.plan.totalBooks, 2);
+    assert.equal(fireball.cost, null, "no market price");
+    assert.equal(plan.plannedCount, 3);
+    assert.equal(plan.totalBooks, 15);
+    assert.equal(plan.totalCost, 2_060_000);
+    assert.equal(plan.unpricedCount, 1);
+    assert.equal(plan.maxLevel, 5);
+
+    const noTargets = Core.planAbilityLevels({ abilities: [{ abilityHrid: "/abilities/poke", level: 3, experience: 400 }], itemDetails: { "/items/poke": { abilityBookDetail: { experienceGain: 50 } } }, levelExperienceTable: table });
+    assert.equal(noTargets.rows[0].plan, null);
+    assert.equal(noTargets.rows[0].nextLevelBooks, 4);
+    assert.equal(noTargets.totalBooks, 0);
+});
+
+test("merges ability updates the game sends after books or combat", () => {
+    const merged = Core.mergeCharacterAbilities(
+        [{ abilityHrid: "/abilities/poke", level: 3, experience: 400, slotNumber: 1 }, { abilityHrid: "/abilities/fireball", level: 1, experience: 0 }],
+        [{ abilityHrid: "/abilities/poke", level: 4, experience: 650, slotNumber: 1 }, { abilityHrid: "/abilities/speed_aura", level: 1, experience: 0, slotNumber: 0 }],
+    );
+    assert.deepEqual(merged.map((entry) => [entry.abilityHrid, entry.level]), [["/abilities/poke", 4], ["/abilities/fireball", 1], ["/abilities/speed_aura", 1]]);
+    assert.deepEqual(Core.normalizeCharacterAbilities(null), []);
+    assert.deepEqual(Core.extractEconomyDefinitions({ abilityDetailMap: { "/abilities/poke": { name: "Poke" } } }).abilityDetails, { "/abilities/poke": { name: "Poke" } });
+});
+
+test("the skilling plan is removed", () => {
+    const source = require("node:fs").readFileSync(require.resolve("../mwi-guild-monitor.user.js"), "utf8");
+    assert.ok(!source.includes('data-tab="plan"'));
+    assert.equal(Core.solveAssignment, undefined);
+    assert.ok(source.includes('data-tab="abilities">My abilities</button>'));
 });
